@@ -2,17 +2,17 @@
 <style>
 @page{size:A4;margin:0}*{box-sizing:border-box}body{margin:0;font-family:"Noto Sans CJK KR",sans-serif;color:#1d3041;background:white;font-size:10.5pt;line-height:1.6;-webkit-print-color-adjust:exact;print-color-adjust:exact}main{width:210mm;min-height:297mm;padding:15mm 18mm 12mm;border-top:5mm solid #126675}.tag{color:#126675;letter-spacing:.15em;font-size:9pt;font-weight:700}h1{font-size:30pt;line-height:1.15;margin:5mm 0 2mm;letter-spacing:-1pt;color:#112e40}h2{margin:6mm 0 2mm;font-size:13pt;color:#126675}.sub{font-weight:600;color:#485b67;font-size:13pt;margin:0 0 4mm}.stack{padding:2.5mm 3.5mm;background:#edf5f5;font-weight:600;font-size:9pt;margin:0 0 4mm}.flow{display:grid;grid-template-columns:repeat(3,1fr);gap:2mm;margin:2.5mm 0 4mm}.step{border:1px solid #bdd1d7;padding:2mm 3mm;border-radius:2mm;font-size:9pt}.step b{display:block;color:#126675;font-size:10.5pt}p{margin:0 0 2mm}table{border-collapse:collapse;width:100%;table-layout:fixed;margin:2mm 0 3mm}th,td{text-align:left;vertical-align:top;padding:2mm 2.4mm;border-bottom:1px solid #d1dde1;font-size:9.6pt}th{width:28%;background:#f2f7f8;font-weight:600;color:#203d4e}footer{border-top:1px solid #bcced3;margin-top:7mm;padding-top:3mm;font-size:8.7pt;color:#49616e}code{font-size:.93em}a{color:#126675}
 </style><main><div class="tag">BACKEND ENGINEERING PORTFOLIO · 2026</div>
-<h1>Commerce Checkout Lab</h1><p class="sub">전자상거래 주문·모의 결제 REST API</p>
-<p class="stack">Java 17 &nbsp; / &nbsp; Spring Boot &nbsp; / &nbsp; Spring JDBC &nbsp; / &nbsp; H2 &nbsp; / &nbsp; Maven</p>
-<h2>어떤 문제를 풀었나</h2><p>네트워크 재시도로 같은 결제 요청이 반복되거나 여러 요청이 동시에 들어와도, 한 주문이 두 번 승인되지 않게 설계했습니다. 가격은 클라이언트가 아니라 서버에서 결정하고 승인과 주문 상태 전이를 함께 처리합니다.</p>
-<div class="flow"><div class="step"><b>01 · 상품 조회</b>서버가 상품과 단가 제공</div><div class="step"><b>02 · 주문 생성</b>주문에 단가와 수량 보관</div><div class="step"><b>03 · 모의 결제</b>금액 확인 후 승인·거절</div></div>
+<h1>Commerce Checkout Lab</h1><p class="sub">전자상거래 주문 · 토스페이먼츠 결제 연동</p>
+<p class="stack">Java 17 &nbsp; / &nbsp; Spring Boot &nbsp; / &nbsp; Spring JDBC &nbsp; / &nbsp; PostgreSQL · H2</p>
+<h2>어떤 문제를 풀었나</h2><p>구매자가 토스페이먼츠에서 결제수단을 인증하고 돌아와도, 상점의 주문 금액과 PG 승인 응답이 확인되기 전에는 결제를 완료하지 않습니다. 응답이 끊겼을 때도 같은 주문을 중복 청구하지 않도록 설계했습니다.</p>
+<div class="flow"><div class="step"><b>01 · 주문 생성</b>단가와 수량을 스냅샷</div><div class="step"><b>02 · PG 인증</b>토스페이먼츠에서 입력</div><div class="step"><b>03 · 서버 검증</b>금액 비교 후 승인</div></div>
 <h2>설계에서 선택한 것</h2>
-<table><tbody><tr><th>가격 스냅샷</th><td>주문 시점의 상품명과 단가를 남겨 이후 상품 정보 변경과 주문 금액을 분리합니다. 금액은 KRW 정수로 처리합니다.</td></tr>
-<tr><th>멱등성</th><td>같은 주문과 키의 같은 요청이면 기존 결제 결과를 반환합니다. 같은 키에 다른 값이 들어오면 409로 거절합니다.</td></tr>
-<tr><th>동시성 제어</th><td>주문 행을 잠근 상태로 승인 여부를 판단합니다. 승인 기록과 주문의 PAID 전이를 하나의 DB 트랜잭션으로 처리합니다.</td></tr>
-<tr><th>재시도 정책</th><td>거절 후에는 주문을 PENDING으로 유지하므로 새 키로 다시 시도할 수 있습니다. 이미 승인됐다면 새 키도 차단합니다.</td></tr></tbody></table>
-<h2>재현과 확인</h2>
-<p><code>mvn -B verify</code>로 통합 테스트를 실행하고, 패키지한 서버에서 <code>python scripts/smoke.py</code>로 거절, 재시도 승인, 동일 응답 재현, 추가 승인 차단을 확인할 수 있습니다.</p>
-<h2>포트폴리오의 범위</h2><p>채용공고를 참고해 설계한 로컬 데모입니다. 실제 PG, 카드 정보, 고객 개인정보, 환불·정산, 사용자 인증과 운영 배포는 포함하지 않습니다. 저장소에는 요구사항 분석서·명세서, 데이터 정의서와 ERD, 업무 순서도가 있습니다.</p>
-<footer>Commerce Checkout Lab &nbsp; | &nbsp; 주문 및 결제 흐름을 재현하는 개인 프로젝트</footer>
+<table><tbody><tr><th>원화 금액 검증</th><td>서버가 저장한 주문 금액과 결제 키, 주문번호, 통화를 PG 응답과 대조합니다.</td></tr>
+<tr><th>중복 승인 방지</th><td>주문 행을 잠그고 PG 키와 승인 멱등키를 저장합니다. 네트워크 재시도에는 같은 키만 씁니다.</td></tr>
+<tr><th>장애 복구</th><td>응답이 유실되면 PG에 거래를 조회합니다. 상태가 불명확하면 승인 완료로 표시하지 않습니다.</td></tr>
+<tr><th>전액 취소</th><td>관리자만 취소를 요청할 수 있으며 PG 취소 상태와 잔액 0원을 확인한 뒤 완료합니다.</td></tr></tbody></table>
+<h2>검증과 운영 전환</h2>
+<p>HTTP 통합 테스트에서 금액 변조, 동시 요청, 승인 응답 유실, 거절 및 전액취소를 검증합니다. 테스트 키로 결제창을 점검하며, 실결제에는 가맹점 계약과 라이브 키, HTTPS 도메인, 운영 DB가 필요합니다.</p>
+<h2>문서</h2><p>요구사항 분석서·명세서, 데이터 정의서와 ERD, 순서도, 운영 가이드와 검증 방법을 저장소에 정리했습니다.</p>
+<footer>Commerce Checkout Lab &nbsp; | &nbsp; 실제 PG 연동 기반 주문 및 결제 프로젝트</footer>
 </main></html>

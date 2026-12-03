@@ -1,179 +1,244 @@
 package com.mycom0216.checkout;
 
 import com.fasterxml.jackson.databind.JsonNode;
-import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.web.client.TestRestTemplate;
-import org.springframework.http.HttpEntity;
-import org.springframework.http.HttpHeaders;
-import org.springframework.http.MediaType;
-import org.springframework.http.ResponseEntity;
-import org.springframework.jdbc.core.JdbcTemplate;
-
-import java.util.List;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.Base64;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.CyclicBarrier;
-import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
-
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.Test;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Primary;
 import static org.assertj.core.api.Assertions.assertThat;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
-        "spring.datasource.url=jdbc:h2:mem:checkout-test;DB_CLOSE_DELAY=-1"
+        "spring.datasource.url=${checkout.test.datasource:jdbc:h2:mem:checkout_http;DB_CLOSE_DELAY=-1}",
+        "spring.datasource.username=${checkout.test.username:sa}",
+        "checkout.mode=test", "checkout.toss.client-key=test_ck_http", "checkout.toss.secret-key=test_sk_http",
+        "checkout.admin-token=LOCAL_TEST_ONLY_01234567890123456789"
 })
 class CheckoutHttpTest {
-    @Autowired TestRestTemplate http;
-    @Autowired JdbcTemplate db;
+    private static final String ADMIN = "Bearer LOCAL_TEST_ONLY_01234567890123456789";
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final AtomicInteger CONFIRMS = new AtomicInteger(), CANCELS = new AtomicInteger();
+    private static final Map<String, JsonNode> PAID = new ConcurrentHashMap<>();
+    private static final Set<String> KEYS = ConcurrentHashMap.newKeySet();
+    private static final Map<String, String> PROVIDER_IDS = new ConcurrentHashMap<>();
+    private static HttpServer stub;
+    private static ExecutorService workers;
+    private final HttpClient http = HttpClient.newHttpClient();
+    @LocalServerPort int port;
 
-    @Test
-    void orderAndApprovedPayment() {
-        var catalog = http.getForEntity("/api/products", JsonNode.class);
-        assertThat(catalog.getStatusCode().value()).isEqualTo(200);
-        assertThat(body(catalog).get(0).path("id").asText()).isEqualTo("P100");
-        assertThat(body(catalog).get(0).path("price").asLong()).isEqualTo(12_000);
-        var response = postOrder(Map.of("items", List.of(
-                Map.of("productId", "P200", "quantity", 1),
-                Map.of("productId", "P100", "quantity", 2))));
-        assertThat(response.getStatusCode().value()).isEqualTo(201);
-        var order = body(response);
-        String id = order.path("id").asText();
-        assertThat(response.getHeaders().getLocation().toString()).isEqualTo("/api/orders/" + id);
-        assertThat(order.path("status").asText()).isEqualTo("PENDING");
-        assertThat(order.path("totalAmount").asLong()).isEqualTo(52_000);
-        assertThat(order.path("items").get(0).path("unitPrice").asLong()).isEqualTo(12_000);
-        assertThat(order.path("items").get(0).path("lineTotal").asLong()).isEqualTo(24_000);
-        assertThat(body(http.getForEntity("/api/orders/" + id, JsonNode.class))).isEqualTo(order);
-        var payment = pay(id, "receipt-1", 52_000, "APPROVE");
-        assertThat(payment.getStatusCode().value()).isEqualTo(200);
-        assertThat(body(payment).path("status").asText()).isEqualTo("APPROVED");
-        assertThat(body(payment).path("orderStatus").asText()).isEqualTo("PAID");
-        assertThat(body(http.getForEntity("/api/orders/" + id, JsonNode.class)).path("status").asText()).isEqualTo("PAID");
-        assertThat(http.getForEntity("/actuator/health", JsonNode.class).getStatusCode().value()).isEqualTo(200);
-    }
-
-    @Test
-    void orderKeepsCatalogSnapshotAfterProductPriceChanges() {
-        String id = freshOrder();
-        db.update("UPDATE products SET price = ?, name = ? WHERE id = ?", 18_000, "Renamed Studio Mug", "P100");
-        try {
-            var order = body(http.getForEntity("/api/orders/" + id, JsonNode.class));
-            assertThat(order.path("totalAmount").asLong()).isEqualTo(12_000);
-            assertThat(order.path("items").get(0).path("unitPrice").asLong()).isEqualTo(12_000);
-            assertThat(order.path("items").get(0).path("productName").asText()).isEqualTo("Studio Mug");
-            var response = pay(id, "snapshot", 12_000, "APPROVE");
-            assertThat(response.getStatusCode().value()).isEqualTo(200);
-            assertThat(body(response).path("amount").asLong()).isEqualTo(12_000);
-        } finally {
-            db.update("UPDATE products SET price = ?, name = ? WHERE id = ?", 12_000, "Studio Mug", "P100");
+    @TestConfiguration
+    static class Boundary {
+        @Bean @Primary TossGateway fakeHttpsBoundary() throws IOException {
+            stub = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            stub.createContext("/v1/payments", CheckoutHttpTest::remote);
+            workers = Executors.newCachedThreadPool();
+            stub.setExecutor(workers);
+            stub.start();
+            return new TossGateway("test_sk_http", "http://127.0.0.1:" + stub.getAddress().getPort());
         }
     }
 
-    @Test
-    void rejectsInvalidOrdersAndPaymentInputs() {
-        error(postOrder(Map.of("items", List.of())), 400, "INVALID_REQUEST");
-        error(postOrder("{\"items\":[null]}"), 400, "INVALID_REQUEST");
-        error(postOrder("{\"items\":[{\"productId\":\"P100\",\"quantity\":1.5}]}"), 400, "INVALID_REQUEST");
-        error(postOrder("{\"items\":[{\"productId\":\"P100\",\"quantity\":\"2\"}]}"), 400, "INVALID_REQUEST");
-        error(postOrder(Map.of("items", List.of(Map.of("productId", "P100", "quantity", 101)))), 400, "INVALID_REQUEST");
-        error(postOrder(Map.of("items", List.of(Map.of("productId", "P999", "quantity", 1)))), 404, "PRODUCT_NOT_FOUND");
-        error(postOrder(Map.of("items", List.of(Map.of("productId", "P100", "quantity", 1),
-                Map.of("productId", "P100", "quantity", 2)))), 400, "INVALID_REQUEST");
-        error(http.getForEntity("/api/orders/not-a-uuid", JsonNode.class), 400, "INVALID_REQUEST");
-        error(http.getForEntity("/api/orders/" + UUID.randomUUID(), JsonNode.class), 404, "ORDER_NOT_FOUND");
-        error(pay(UUID.randomUUID().toString(), "key", 12_000, "APPROVE"), 404, "ORDER_NOT_FOUND");
-        var id = freshOrder();
-        error(pay(id, "key", 11_999, "APPROVE"), 400, "AMOUNT_MISMATCH");
-        error(pay(id, null, 12_000, "APPROVE"), 400, "INVALID_REQUEST");
-        error(pay(id, "invalid/key", 12_000, "APPROVE"), 400, "INVALID_REQUEST");
-        error(pay(id, "key", 12_000, "unknown"), 400, "INVALID_REQUEST");
-        assertThat(body(pay(id, "key", 12_000, "APPROVE")).path("status").asText()).isEqualTo("APPROVED");
+    @AfterAll static void stop() { if (stub != null) stub.stop(0); if (workers != null) workers.shutdownNow(); }
+
+    @Test void hostedCheckoutAndCallbackRoutesAreServedAndSecretIsNotExposed() throws Exception {
+        var page = request("GET", "/", null, null, null);
+        assertThat(page.statusCode()).isEqualTo(200);
+        assertThat(page.body()).contains("https://js.tosspayments.com/v2/standard", "/checkout.js");
+        assertThat(request("GET", "/payment-success.html?paymentKey=do-not-render", null, null, null).body())
+                .contains("결제 결과").doesNotContain("do-not-render");
+        assertThat(page.headers().firstValue("referrer-policy")).hasValue("no-referrer");
+        var config = request("GET", "/api/payment-config", null, null, null);
+        assertThat(config.body()).contains("test_ck_http").doesNotContain("test_sk_http", "LOCAL_TEST_ONLY");
     }
 
-    @Test
-    void replaysSamePayloadAndRejectsAChangedOrAdditionalRequest() {
-        String id = freshOrder();
-        var approval = pay(id, "replay-key", 12_000, "APPROVE");
-        assertThat(approval.getStatusCode().value()).isEqualTo(200);
-        assertThat(body(pay(id, "replay-key", 12_000, "APPROVE"))).isEqualTo(body(approval));
-        error(pay(id, "replay-key", 13_000, "APPROVE"), 409, "IDEMPOTENCY_CONFLICT");
-        error(pay(id, "replay-key", 12_000, "DECLINE"), 409, "IDEMPOTENCY_CONFLICT");
-        error(pay(id, "other-key", 12_000, "APPROVE"), 409, "ORDER_ALREADY_PAID");
-        assertThat(attempts(id)).isEqualTo(1);
+    @Test void orderUsesServerPriceAndRequiresTokenForRead() throws Exception {
+        var order = order();
+        assertThat(order.amount).isEqualTo(24000);
+        assertThat(request("GET", order.path(), null, null, null).statusCode()).isEqualTo(404);
+        assertThat(request("GET", order.path(), null, "other-token", null).statusCode()).isEqualTo(404);
+        assertThat(request("GET", order.path(), null, order.token, null).statusCode()).isEqualTo(200);
     }
 
-    @Test
-    void retriesDeclineWithNewKeyAndReplaysOriginalBusinessState() {
-        String id = freshOrder();
-        var decline = pay(id, "decline-key", 12_000, "DECLINE");
-        assertThat(decline.getStatusCode().value()).isEqualTo(200);
-        assertThat(body(decline).path("status").asText()).isEqualTo("DECLINED");
-        assertThat(body(decline).path("orderStatus").asText()).isEqualTo("PENDING");
-        assertThat(body(http.getForEntity("/api/orders/" + id, JsonNode.class)).path("status").asText()).isEqualTo("PENDING");
-        error(pay(id, "decline-key", 12_000, "APPROVE"), 409, "IDEMPOTENCY_CONFLICT");
-        assertThat(body(pay(id, "retry-key", 12_000, "APPROVE")).path("orderStatus").asText()).isEqualTo("PAID");
-        assertThat(body(pay(id, "decline-key", 12_000, "DECLINE"))).isEqualTo(body(decline));
-        assertThat(attempts(id)).isEqualTo(2);
+    @Test void browserCannotForgeAmountOrCallLegacySimulation() throws Exception {
+        var order = order();
+        int before = CONFIRMS.get();
+        assertThat(confirm(order, key("ok"), 123).statusCode()).isEqualTo(400);
+        assertThat(request("POST", order.path() + "/payments", "{\"amount\":24000,\"outcome\":\"APPROVE\"}", order.token, null)
+                .statusCode()).isEqualTo(404);
+        assertThat(CONFIRMS.get()).isEqualTo(before);
     }
 
-    @Test
-    void concurrentSameKeyCommitsOneAttemptAndReturnsSameBody() throws Exception {
-        String id = freshOrder();
-        var responses = concurrentPay(id, "same", "same");
-        assertThat(responses).allMatch(r -> r.getStatusCode().value() == 200);
-        assertThat(body(responses.get(0))).isEqualTo(body(responses.get(1)));
-        assertThat(attempts(id)).isEqualTo(1);
+    @Test void allowsOneBoundPaymentAndReplaysWithoutSecondProviderRequest() throws Exception {
+        var order = order();
+        String key = key("ok");
+        assertStatus(confirm(order, key, order.amount), "PAID");
+        int after = CONFIRMS.get();
+        assertStatus(confirm(order, key, order.amount), "PAID");
+        assertThat(confirm(order, key("ok"), order.amount).statusCode()).isEqualTo(409);
+        assertThat(CONFIRMS.get()).isEqualTo(after);
+        assertThat(PROVIDER_IDS.get(key)).isNotBlank();
     }
 
-    @Test
-    void concurrentDifferentKeysCommitAtMostOneApproval() throws Exception {
-        String id = freshOrder();
-        var responses = concurrentPay(id, "one", "two");
-        assertThat(responses.stream().map(r -> r.getStatusCode().value())).containsExactlyInAnyOrder(200, 409);
-        var conflict = responses.stream().filter(r -> r.getStatusCode().value() == 409).findFirst().orElseThrow();
-        error(conflict, 409, "ORDER_ALREADY_PAID");
-        assertThat(attempts(id)).isEqualTo(1);
-    }
-
-    private List<ResponseEntity<JsonNode>> concurrentPay(String id, String key1, String key2) throws Exception {
-        var gate = new CyclicBarrier(2);
-        var workers = Executors.newFixedThreadPool(2);
-        try {
-            var first = workers.submit(() -> { gate.await(5, TimeUnit.SECONDS); return pay(id, key1, 12_000, "APPROVE"); });
-            var second = workers.submit(() -> { gate.await(5, TimeUnit.SECONDS); return pay(id, key2, 12_000, "APPROVE"); });
-            return List.of(first.get(15, TimeUnit.SECONDS), second.get(15, TimeUnit.SECONDS));
-        } finally {
-            workers.shutdownNow();
+    @Test void concurrentDifferentKeysOnlyApproveOne() throws Exception {
+        var order = order();
+        try (var pool = new Pool()) {
+            var a = pool.executor.submit(() -> confirm(order, key("ok"), order.amount));
+            var b = pool.executor.submit(() -> confirm(order, key("ok"), order.amount));
+            assertThat(java.util.List.of(a.get().statusCode(), b.get().statusCode())).containsExactlyInAnyOrder(200, 409);
         }
     }
 
-    private int attempts(String id) {
-        return db.queryForObject("SELECT COUNT(*) FROM payments WHERE order_id = ?", Integer.class, UUID.fromString(id));
+    @Test void concurrentSameKeyReusesPersistedProviderIdempotencyKey() throws Exception {
+        var order = order();
+        String pay = key("slow");
+        try (var pool = new Pool()) {
+            var a = pool.executor.submit(() -> confirm(order, pay, order.amount));
+            var b = pool.executor.submit(() -> confirm(order, pay, order.amount));
+            assertStatus(a.get(), "PAID");
+            assertStatus(b.get(), "PAID");
+        }
+        assertThat(KEYS).contains("confirm:" + pay + ":" + PROVIDER_IDS.get(pay));
     }
-    private String freshOrder() {
-        var response = postOrder(Map.of("items", List.of(Map.of("productId", "P100", "quantity", 1))));
-        assertThat(response.getStatusCode().value()).isEqualTo(201);
-        return body(response).path("id").asText();
+
+    @Test void uncertainApprovalRecoversViaGatewayLookup() throws Exception {
+        var order = order();
+        assertStatus(confirm(order, key("lost"), order.amount), "PAID");
     }
-    private ResponseEntity<JsonNode> postOrder(Object payload) {
-        return post("/api/orders", null, payload);
+
+    @Test void rejectionAndUnverifiedProviderResponseNeverBecomePaid() throws Exception {
+        var rejected = order();
+        assertStatus(confirm(rejected, key("decline"), rejected.amount), "FAILED");
+        var wrong = order();
+        assertStatus(confirm(wrong, key("wrong"), wrong.amount), "CONFIRMING");
+        assertStatus(request("GET", wrong.path(), null, wrong.token, null), "CONFIRMING");
     }
-    private ResponseEntity<JsonNode> pay(String id, String key, long amount, String outcome) {
-        return post("/api/orders/" + id + "/payments", key, Map.of("amount", amount, "outcome", outcome));
+
+    @Test void cancellationRequiresAdminAndReplaysResults() throws Exception {
+        var order = order();
+        assertStatus(confirm(order, key("ok"), order.amount), "PAID");
+        String url = "/api/admin/orders/" + order.id + "/payment/cancel";
+        String reason = "{\"reason\":\"구매자 요청\"}";
+        assertThat(request("POST", url, reason, order.token, null).statusCode()).isEqualTo(404);
+        int before = CANCELS.get();
+        assertStatus(request("POST", url, reason, null, ADMIN), "CANCELLED");
+        assertStatus(request("POST", url, reason, null, ADMIN), "CANCELLED");
+        assertThat(CANCELS.get()).isEqualTo(before + 1);
     }
-    private ResponseEntity<JsonNode> post(String path, String key, Object payload) {
-        var headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_JSON);
-        if (key != null) headers.set("Idempotency-Key", key);
-        return http.postForEntity(path, new HttpEntity<>(payload, headers), JsonNode.class);
+
+    @Test void adminReconciliationReflectsExternalPartialCancellation() throws Exception {
+        var order = order();
+        String key = key("ok");
+        assertStatus(confirm(order, key, order.amount), "PAID");
+        PAID.put(key, pg(key, order.id, order.amount, "PARTIAL_CANCELED"));
+        assertStatus(request("POST", "/api/admin/orders/" + order.id + "/payment/reconcile", null, null, ADMIN), "REVIEW");
     }
-    private static JsonNode body(ResponseEntity<JsonNode> response) {
-        assertThat(response.getBody()).isNotNull();
-        return response.getBody();
+
+    private static void remote(HttpExchange x) throws IOException {
+        try {
+            String auth = "Basic " + Base64.getEncoder().encodeToString("test_sk_http:".getBytes(StandardCharsets.US_ASCII));
+            if (!auth.equals(x.getRequestHeaders().getFirst("Authorization"))) {
+                send(x, 401, Map.of("code","UNAUTHORIZED_KEY"));
+                return;
+            }
+            String suffix = x.getRequestURI().getPath().substring("/v1/payments/".length());
+            if (x.getRequestMethod().equals("GET")) {
+                var state = PAID.get(suffix);
+                if (state == null) send(x, 404, Map.of("code", "NOT_FOUND_PAYMENT"));
+                else send(x, 200, state);
+                return;
+            }
+            String idempotency = x.getRequestHeaders().getFirst("Idempotency-Key");
+            UUID.fromString(idempotency);
+            var data = JSON.readTree(x.getRequestBody());
+            if (suffix.equals("confirm")) {
+                CONFIRMS.incrementAndGet();
+                String pay = data.get("paymentKey").asText();
+                String earlier = PROVIDER_IDS.putIfAbsent(pay, idempotency);
+                if (earlier != null && !earlier.equals(idempotency)) {
+                    send(x, 499, Map.of("code","ID_CHANGED"));
+                    return;
+                }
+                KEYS.add("confirm:" + pay + ":" + idempotency);
+                if (pay.startsWith("decline")) {
+                    send(x, 400, Map.of("code","REJECT_CARD_COMPANY"));
+                    return;
+                }
+                long total = data.get("amount").asLong();
+                var pg = pg(pay, data.get("orderId").asText(), total + (pay.startsWith("wrong") ? 1 : 0), "DONE");
+                PAID.put(pay, pg);
+                if (pay.startsWith("slow")) {
+                    try { Thread.sleep(250); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+                }
+                if (pay.startsWith("lost")) send(x, 502, Map.of("code", "PROVIDER_ERROR"));
+                else send(x, 200, pg);
+            } else if (suffix.endsWith("/cancel")) {
+                CANCELS.incrementAndGet();
+                String pay = suffix.substring(0, suffix.length() - "/cancel".length());
+                var old = PAID.get(pay);
+                assertThat(data.get("cancelReason").asText()).isNotBlank();
+                var pg = pg(pay, old.get("orderId").asText(), old.get("totalAmount").asLong(), "CANCELED");
+                PAID.put(pay, pg);
+                send(x, 200, pg);
+            } else send(x, 404, Map.of("code","UNKNOWN"));
+        } finally { x.close(); }
     }
-    private static void error(ResponseEntity<JsonNode> response, int status, String code) {
-        assertThat(response.getStatusCode().value()).isEqualTo(status);
-        assertThat(body(response).path("code").asText()).isEqualTo(code);
+
+    private static JsonNode pg(String key, String id, long amount, String state) {
+        return JSON.valueToTree(Map.of("paymentKey", key, "orderId", id, "totalAmount", amount, "status", state,
+                "currency", "KRW", "balanceAmount", state.equals("CANCELED") ? 0 : amount, "extraField", "ignored"));
+    }
+    private static void send(HttpExchange x, int status, Object value) throws IOException {
+        byte[] json = JSON.writeValueAsBytes(value);
+        x.getResponseHeaders().add("Content-Type", "application/json");
+        x.sendResponseHeaders(status, json.length);
+        x.getResponseBody().write(json);
+    }
+    private static String key(String prefix) { return prefix + "_" + UUID.randomUUID(); }
+    private Order order() throws Exception {
+        var result = request("POST", "/api/orders", "{\"items\":[{\"productId\":\"P100\",\"quantity\":2}]}", null, null);
+        assertThat(result.statusCode()).isEqualTo(201);
+        var payload = JSON.readTree(result.body());
+        return new Order(payload.at("/order/id").asText(), payload.get("checkoutToken").asText(),
+                payload.at("/order/totalAmount").asLong());
+    }
+    private HttpResponse<String> confirm(Order order, String payment, long amount) throws Exception {
+        return request("POST", order.path() + "/payment/confirm", JSON.writeValueAsString(Map.of(
+                "paymentKey", payment, "amount", amount)), order.token, null);
+    }
+    private HttpResponse<String> request(String method, String path, String body, String token, String admin) throws Exception {
+        var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path)).timeout(Duration.ofSeconds(12));
+        if (token != null) request.header("X-Checkout-Token", token);
+        if (admin != null) request.header("Authorization", admin);
+        if (body != null) request.header("Content-Type", "application/json");
+        return http.send(request.method(method, body == null ? HttpRequest.BodyPublishers.noBody() :
+                HttpRequest.BodyPublishers.ofString(body)).build(), HttpResponse.BodyHandlers.ofString());
+    }
+    private static void assertStatus(HttpResponse<String> response, String status) throws IOException {
+        assertThat(response.statusCode()).withFailMessage(response.body()).isEqualTo(200);
+        assertThat(JSON.readTree(response.body()).get("status").asText()).isEqualTo(status);
+    }
+    private record Order(String id, String token, long amount) { String path() { return "/api/orders/" + id; } }
+    private static class Pool implements AutoCloseable {
+        final ExecutorService executor = Executors.newFixedThreadPool(2);
+        public void close() { executor.shutdownNow(); }
     }
 }

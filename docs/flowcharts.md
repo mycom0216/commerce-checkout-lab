@@ -1,46 +1,42 @@
-# 주문·결제 순서도
-
-## 1. 주문 생성
+# 주문과 결제 순서도
 
 ```mermaid
-flowchart TD
-  A["POST /api/orders"] --> B{"입력이 유효한가?"}
-  B -- 아니오 --> E400["400 Bad Request"]
-  B -- 예 --> C["상품 ID로 저장된 상품 조회"]
-  C --> D{"요청한 상품이 모두 존재하는가?"}
-  D -- 아니오 --> E404["404 Not Found"]
-  D -- 예 --> E["상품명과 단가 스냅샷 생성"]
-  E --> F["단가 × 수량을 합산하여 주문 총액 계산"]
-  F --> G["트랜잭션으로 주문 PENDING 및 품목 저장"]
-  G --> H["201 Created + 주문 응답"]
+sequenceDiagram
+    actor User as 구매자
+    participant UI as 상점 브라우저
+    participant API as 주문 서버
+    participant DB as DB
+    participant PG as 토스페이먼츠
+    User->>UI: 상품 및 수량 선택
+    UI->>API: 주문 생성
+    API->>DB: 가격 스냅샷 주문 저장
+    API-->>UI: 주문번호 / 서버 금액 / 주문 토큰
+    UI->>PG: SDK로 호스티드 결제창 요청
+    PG-->>UI: 성공/실패 URL로 복귀
+    UI->>API: 토큰 + paymentKey + amount
+    API->>DB: 주문 금액 비교 / 키·멱등키 저장
+    API->>PG: 서버 승인 요청
+    alt 검증된 승인
+        API->>DB: PAID
+    else 불확실
+        API->>PG: 동일 paymentKey 조회
+        API->>DB: PG 조회 결과가 확인될 때만 상태 변경
+    end
+    API-->>UI: 확정 상태 또는 재확인 안내
 ```
-
-## 2. 모의 결제와 재시도
 
 ```mermaid
-flowchart TD
-  A["POST /api/orders/{id}/payments"] --> B{"헤더와 본문이 유효한가?"}
-  B -- 아니오 --> V400["400 Bad Request"]
-  B -- 예 --> C["트랜잭션 시작: 주문 행 쓰기 잠금"]
-  C --> D{"주문이 존재하는가?"}
-  D -- 아니오 --> N404["404 Not Found"]
-  D -- 예 --> E{"같은 주문·키의 기존 시도가 있는가?"}
-  E -- 예 --> F{"금액과 모의 결과가 같은가?"}
-  F -- 예 --> R200["200: 당시 저장된 결제 결과 반환"]
-  F -- 아니오 --> K409["409 Conflict: 키 재사용 충돌"]
-  E -- 아니오 --> G{"이미 PAID 상태인가?"}
-  G -- 예 --> P409["409 Conflict: 이미 결제됨"]
-  G -- 아니오 --> H{"요청 금액과 주문 총액이 같은가?"}
-  H -- 아니오 --> A400["400 Bad Request: 금액 불일치"]
-  H -- 예 --> I{"outcome = APPROVE?"}
-  I -- 예 --> J["APPROVED 결제 기록 및 주문 PAID"]
-  I -- 아니오 --> K["DECLINED 결제 기록 및 PENDING 유지"]
-  J --> M["커밋 후 200: 결제 결과 반환"]
-  K --> M
+stateDiagram-v2
+    [*] --> PENDING
+    PENDING --> CONFIRMING: 승인 준비
+    CONFIRMING --> PAID: PG DONE 확인
+    CONFIRMING --> FAILED: 확정 거절/만료
+    CONFIRMING --> REVIEW: 부분 취소 등 별도 확인
+    PAID --> CANCELLING: 관리자 취소 요청
+    PAID --> CANCELLED: 외부 전액취소를 대조
+    PAID --> REVIEW: 부분 취소를 대조
+    CANCELLING --> CANCELLED: PG 취소 및 잔액 0
+    CANCELLING --> REVIEW: 불일치 확인
+    REVIEW --> CANCELLED: PG 전액취소 확인
+    REVIEW --> PAID: 정상 승인 상태를 재검증
 ```
-
-- **응답 유실:** 동일한 키와 입력으로 재요청하여 당시 결제 결과를 확인합니다. 거절 응답의 `orderStatus`는 이후 시도가 승인되어도 재생 시 바뀌지 않습니다.
-- **거절 후 새 시도:** 동일 키는 같은 거절 이력의 재생입니다. 새로운 결제를 시도하려면 새 키를 사용합니다.
-- **동시 승인:** 두 번째 트랜잭션은 잠금 해제 후 주문 상태와 기존 결제 기록을 평가하므로 승인 두 건을 기록하지 않습니다.
-
-[요구사항 명세서](requirements-specification.md) · [데이터 정의서](data-definition.md)

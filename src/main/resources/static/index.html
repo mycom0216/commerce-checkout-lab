@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Commerce Checkout Lab | 주문 및 결제</title>
+  <link rel="stylesheet" href="/checkout.css">
+  <script defer src="https://js.tosspayments.com/v2/standard"></script>
+  <script defer src="/checkout.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <p class="eyebrow">COMMERCE CHECKOUT LAB</p>
+      <h1>주문 및 결제</h1>
+      <p class="intro">상품을 고르면 토스페이먼츠 결제창에서 결제할 수 있어요.</p>
+      <p id="mode" class="badge">결제 설정을 확인하고 있어요.</p>
+    </header>
+    <section id="catalog">
+      <h2>상품 선택</h2>
+      <form id="checkout-form">
+        <div id="products"></div>
+        <p class="total">예상 합계 <strong id="total">0원</strong></p>
+        <button id="pay" disabled>주문 금액 확인</button>
+      </form>
+    </section>
+    <section id="review" hidden aria-labelledby="review-title">
+      <h2 id="review-title">결제 금액 확인</h2>
+      <p class="total">주문 금액 <strong id="order-total"></strong></p>
+      <button id="open-pg" type="button">토스페이먼츠로 결제하기</button>
+      <a href="/">상품 다시 선택</a>
+    </section>
+    <section id="result" hidden aria-labelledby="result-title">
+      <h2 id="result-title">결제 결과</h2>
+      <p id="reference"></p>
+      <button id="resume" type="button" hidden>같은 주문 결과 다시 확인</button>
+      <a id="home" href="/" hidden>상품 목록으로</a>
+    </section>
+    <p id="notice" role="status" aria-live="polite"></p>
+  </main>
+</body>
+</html>
