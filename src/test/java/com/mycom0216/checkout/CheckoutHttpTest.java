@@ -152,6 +152,43 @@ class CheckoutHttpTest {
         assertStatus(request("POST", "/api/admin/orders/" + order.id + "/payment/reconcile", null, null, ADMIN), "REVIEW");
     }
 
+    @Test void reconciliationReportsMissingOrUnverifiedPgDataWithoutRewritingLocalState() throws Exception {
+        var pending = order();
+        String unstarted = "/api/admin/orders/" + pending.id + "/payment/reconcile";
+        var notReady = request("POST", unstarted, null, null, ADMIN);
+        assertThat(notReady.statusCode()).isEqualTo(409);
+        assertThat(JSON.readTree(notReady.body()).get("code").asText()).isEqualTo("PAYMENT_NOT_STARTED");
+
+        var order = order();
+        String key = key("ok");
+        assertStatus(confirm(order, key, order.amount), "PAID");
+        String url = "/api/admin/orders/" + order.id + "/payment/reconcile";
+
+        // An upstream error must not look like a fresh verification of the previous PAID state.
+        PAID.remove(key);
+        var unavailable = request("POST", url, null, null, ADMIN);
+        assertThat(unavailable.statusCode()).isEqualTo(502);
+        assertThat(JSON.readTree(unavailable.body()).get("code").asText()).isEqualTo("PAYMENT_LOOKUP_UNVERIFIED");
+        assertThat(unavailable.body()).doesNotContain(key, "NOT_FOUND_PAYMENT");
+        assertStatus(request("GET", order.path(), null, order.token, null), "PAID");
+
+        PAID.put(key, pg(key, order.id, order.amount + 1, "DONE"));
+        assertThat(request("POST", url, null, null, ADMIN).statusCode()).isEqualTo(502);
+        assertStatus(request("GET", order.path(), null, order.token, null), "PAID");
+
+        for (String conflicting : java.util.List.of("NOT_A_PG_STATUS", "IN_PROGRESS", "ABORTED")) {
+            PAID.put(key, pg(key, order.id, order.amount, conflicting));
+            assertThat(request("POST", url, null, null, ADMIN).statusCode()).isEqualTo(502);
+            assertStatus(request("GET", order.path(), null, order.token, null), "PAID");
+        }
+
+        PAID.put(key, pg(key, order.id, order.amount, "CANCELED"));
+        assertStatus(request("POST", url, null, null, ADMIN), "CANCELLED");
+        PAID.put(key, pg(key, order.id, order.amount, "DONE"));
+        assertThat(request("POST", url, null, null, ADMIN).statusCode()).isEqualTo(502);
+        assertStatus(request("GET", order.path(), null, order.token, null), "CANCELLED");
+    }
+
     private static void remote(HttpExchange x) throws IOException {
         try {
             String auth = "Basic " + Base64.getEncoder().encodeToString("test_sk_http:".getBytes(StandardCharsets.US_ASCII));

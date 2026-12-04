@@ -102,7 +102,25 @@ class PaymentService {
     PaymentResult reconcile(UUID id, String authorization) {
         admin(authorization);
         enabled();
-        return reconcile(load(id, null, true, false));
+        Snapshot snapshot = load(id, null, true, false);
+        if (snapshot.key == null)
+            throw error(HttpStatus.CONFLICT, "PAYMENT_NOT_STARTED", "이 주문에는 아직 결제 인증이 연결되지 않았습니다.");
+        try {
+            PgPayment observed = gateway.lookup(snapshot.key);
+            OrderStatus seen = verifiedStatus(snapshot, observed);
+            if ((snapshot.status == CANCELLED && seen != CANCELLED)
+                    || (snapshot.status == PAID && (seen == null || seen == FAILED))
+                    || (snapshot.status == FAILED && seen == null)) {
+                // Never present a conflicting lookup as a fresh verification of a terminal state.
+                throw new PgFailure("UNVERIFIED");
+            }
+            return accept(snapshot, seen, snapshot.status);
+        } catch (PgFailure e) {
+            // Unlike the buyer's retry path, the operator needs to distinguish stale local
+            // state from a successful PG lookup. Do not expose PSP payloads or error codes.
+            throw error(HttpStatus.BAD_GATEWAY, "PAYMENT_LOOKUP_UNVERIFIED",
+                    "PG에서 결제 상태를 확인하지 못했습니다. 저장된 주문 상태는 변경하지 않았습니다.");
+        }
     }
 
     private PaymentResult reconcile(Snapshot p) {
@@ -115,11 +133,13 @@ class PaymentService {
     }
 
     private PaymentResult accept(Snapshot p, PgPayment result, OrderStatus expected) {
-        OrderStatus seen = verifiedStatus(p, result);
-        if (seen == null || (expected == CANCELLING && seen != CANCELLED && seen != REVIEW)
+        return accept(p, verifiedStatus(p, result), expected);
+    }
+
+    private PaymentResult accept(Snapshot p, OrderStatus seen, OrderStatus expected) {
+        if (seen == null || seen == expected || (expected == CANCELLING && seen != CANCELLED && seen != REVIEW)
                 || (expected == PAID && seen == FAILED)
-                || (expected == REVIEW && seen != CANCELLED && seen != PAID)
-                || (expected == FAILED && seen == FAILED))
+                || (expected == REVIEW && seen != CANCELLED && seen != PAID))
             return current(p.id).result();
         return transition(p, expected, seen);
     }
@@ -134,7 +154,8 @@ class PaymentService {
             case "CANCELED" -> Objects.equals(result.balanceAmount(), 0L) ? CANCELLED : REVIEW;
             case "PARTIAL_CANCELED", "WAITING_FOR_DEPOSIT" -> REVIEW;
             case "ABORTED", "EXPIRED" -> FAILED;
-            default -> null;
+            case "READY", "IN_PROGRESS" -> null;
+            default -> throw new PgFailure("UNVERIFIED");
         };
     }
 
