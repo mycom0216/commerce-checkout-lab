@@ -47,6 +47,8 @@ async function restore(id, payment) {
         method: 'POST', token: payment.token, data: {paymentKey: payment.paymentKey, amount: payment.amount}
       });
       show(reply.status, id);
+      // 결과가 확정되면 재승인에 쓰는 PG 키는 버리고 조회 토큰만 남긴다.
+      // 확인 중인 주문은 키를 남겨 같은 주문으로 다시 조회할 수 있게 한다.
       if (['PAID','FAILED','CANCELLED'].includes(reply.status)) {
         save(id, {token: payment.token});
         sessionStorage.removeItem(activeKey);
@@ -99,6 +101,7 @@ async function start() {
     return restore(pendingId, pending);
   }
 
+  // 상품 목록과 PG 설정은 서로 의존하지 않는다. 두 요청을 동시에 시작해 대기를 줄인다.
   const [products, config] = await Promise.all([api('/api/products'), api('/api/payment-config')]);
   $('mode').textContent = config.mode === 'live' ? '운영 결제 · 실제로 청구됩니다' :
     config.mode === 'test' ? 'PG 테스트 · 청구되지 않습니다' : '결제 비활성화 · 운영 키가 설정되지 않았습니다';
