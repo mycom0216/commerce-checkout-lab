@@ -27,6 +27,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
 import static org.assertj.core.api.Assertions.assertThat;
 
+// 실제 앱 HTTP 포트를 실행하되 결제대행사 경계만 로컬 서버로 대체한다. 실결제는 발생하지 않는다.
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
         "spring.datasource.url=${checkout.test.datasource:jdbc:h2:mem:checkout_http;DB_CLOSE_DELAY=-1}",
         "spring.datasource.username=${checkout.test.username:sa}",
@@ -98,6 +99,7 @@ class CheckoutHttpTest {
         assertThat(PROVIDER_IDS.get(key)).isNotBlank();
     }
 
+    // 같은 주문에 서로 다른 인증이 동시에 도착할 때 한 건만 연결되는지 확인한다.
     @Test void concurrentDifferentKeysOnlyApproveOne() throws Exception {
         var order = order();
         try (var pool = new Pool()) {
@@ -119,6 +121,7 @@ class CheckoutHttpTest {
         assertThat(KEYS).contains("confirm:" + pay + ":" + PROVIDER_IDS.get(pay));
     }
 
+    // 승인 요청 결과가 불확실해도 같은 주문을 조회해서 상태를 복구하는 경로를 검증한다.
     @Test void uncertainApprovalRecoversViaGatewayLookup() throws Exception {
         var order = order();
         assertStatus(confirm(order, key("lost"), order.amount), "PAID");
@@ -152,6 +155,7 @@ class CheckoutHttpTest {
         assertStatus(request("POST", "/api/admin/orders/" + order.id + "/payment/reconcile", null, null, ADMIN), "REVIEW");
     }
 
+    // 관리용 대사에서 PG 확인 실패를 저장된 상태나 성공 응답으로 숨기지 않는지 검증한다.
     @Test void reconciliationReportsMissingOrUnverifiedPgDataWithoutRewritingLocalState() throws Exception {
         var pending = order();
         String unstarted = "/api/admin/orders/" + pending.id + "/payment/reconcile";

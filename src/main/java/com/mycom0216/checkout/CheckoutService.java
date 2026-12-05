@@ -32,11 +32,13 @@ public class CheckoutService {
         return db.query("SELECT id, name, price FROM products ORDER BY id", PRODUCT);
     }
 
+    // 주문과 주문 항목은 한 트랜잭션으로 묶는다. 항목 쓰기가 실패하면 주문만 남지 않는다.
     @Transactional
     public CreatedOrder createOrder(OrderRequest request) {
         var lines = new ArrayList<Line>();
         var seen = new HashSet<String>();
         long total = 0;
+        // 수량만 요청에서 받고 단가는 상품 테이블에서 읽는다. 저장한 상품명과 단가는 주문 시점의 값이다.
         for (ItemRequest item : request.items()) {
             if (!seen.add(item.productId())) {
                 throw new CheckoutException(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "Duplicate product line.");
@@ -53,6 +55,7 @@ public class CheckoutService {
         }
         lines.sort(java.util.Comparator.comparing(Line::productId));
 
+        // URL에 쓰는 주문 번호와 조회 권한을 분리한다. 원문 토큰은 응답에만 돌려주고 DB에는 해시를 저장한다.
         UUID id = UUID.randomUUID();
         byte[] bytes = new byte[32];
         RANDOM.nextBytes(bytes);
@@ -77,6 +80,7 @@ public class CheckoutService {
         return new Order(id, head.status(), head.totalAmount(), lines);
     }
 
+    // 없는 주문과 토큰이 틀린 주문은 같은 오류를 반환한다.
     private OrderHead orderHead(UUID id, String token) {
         String query = "SELECT id, status, total_amount FROM orders WHERE id = ? AND token_hash = ?";
         return db.query(query, ORDER_HEAD, id, PaymentAccess.hash(token)).stream().findFirst().orElseThrow(() -> new CheckoutException(

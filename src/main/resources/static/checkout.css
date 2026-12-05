@@ -1,3 +1,4 @@
+/* 상품 선택·금액 확인·결과 화면이 같은 간격과 버튼 스타일을 공유한다. 숨김 여부는 HTML/JS에서 제어한다. */
 :root{color-scheme:light;font-family:system-ui,"Malgun Gothic",sans-serif;background:#edf2fa;color:#132542}
 *{box-sizing:border-box}body{margin:0;padding:clamp(1rem,5vw,4rem)}main{max-width:46rem;margin:auto}header,section{background:white;padding:clamp(1.125rem,4vw,2.5rem);border:1px solid #d9e1ee;border-radius:1.25rem;margin-bottom:1rem}
 .eyebrow{font-size:.78rem;color:#3c55a1;font-weight:750;letter-spacing:.1em}h1{font-size:clamp(2rem,5vw,3.5rem);letter-spacing:-.05em;margin:.3rem 0}h2{margin:0 0 1rem}.intro{color:#40536c}.badge{display:inline-block;border-radius:1rem;padding:.45rem .85rem;background:#e3ecff;color:#203d8a;font-weight:700;font-size:.88rem}.live{background:#ffe5d7;color:#7e3013}

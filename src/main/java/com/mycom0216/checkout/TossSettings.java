@@ -6,6 +6,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import static com.mycom0216.checkout.Models.PaymentConfig;
 
+// 시작 시 결제 모드, 키 종류, 콜백 주소 조합을 검사한다. 기본값은 결제 비활성화다.
 @Component
 final class TossSettings {
     final String mode, clientKey, secretKey, baseUrl, adminToken;
@@ -33,11 +34,13 @@ final class TossSettings {
         if (enabled() && (!clientKey.matches(mode + "_ck_[A-Za-z0-9_-]+")
                 || !secretKey.matches(mode + "_sk_[A-Za-z0-9_-]+")))
             throw new IllegalStateException("Configure matching Toss Payments API integration key types.");
+        // 운영 환경이 실수로 데모 카탈로그나 파일 DB를 쓰지 못하도록 시작 단계에서 검증한다.
         if (mode.equals("live") && (!https || local || !database.startsWith("jdbc:postgresql:") || seedCatalog))
             throw new IllegalStateException("Live mode requires a public HTTPS origin, a PostgreSQL database and no demo catalog.");
         if (!adminToken.isBlank() && !adminToken.matches("[A-Za-z0-9_-]{32,128}"))
             throw new IllegalStateException("The optional admin token must have at least 32 URL-safe characters.");
     }
     boolean enabled() { return !mode.equals("disabled"); }
+    // 결제창에 필요한 공개 키만 브라우저에 보낸다. 승인용 비밀 키는 서버에만 둔다.
     PaymentConfig publicConfig() { return new PaymentConfig(enabled(), mode, enabled() ? clientKey : null, baseUrl); }
 }

@@ -11,6 +11,7 @@ import org.springframework.web.method.annotation.MethodArgumentTypeMismatchExcep
 
 import static com.mycom0216.checkout.Models.ErrorResponse;
 
+// 비즈니스 오류와 잘못된 HTTP 입력을 일정한 JSON 구조로 응답해 클라이언트가 구분하게 한다.
 @RestControllerAdvice
 class CheckoutErrors {
     @ExceptionHandler(CheckoutException.class)

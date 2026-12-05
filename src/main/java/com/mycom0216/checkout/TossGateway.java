@@ -12,6 +12,7 @@ import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestClientResponseException;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 
+// PG HTTP 통신만 담당한다. 주문 상태를 바꿀지는 PaymentService가 응답을 대조한 뒤 결정한다.
 @Component
 class TossGateway {
     private final RestClient client;
@@ -37,12 +38,14 @@ class TossGateway {
             return client.get().uri("/v1/payments/{key}", key).retrieve().body(PgPayment.class);
         } catch (RestClientException e) { throw toFailure(e); }
     }
+    // 저장된 요청 식별자를 승인·취소 헤더에 싣는다. 재시도가 발생해도 논리적으로 같은 요청이다.
     private PgPayment post(String uri, String idempotency, Map<String, ?> body) {
         try {
             return client.post().uri(uri).contentType(MediaType.APPLICATION_JSON)
                     .header("Idempotency-Key", idempotency).body(body).retrieve().body(PgPayment.class);
         } catch (RestClientException e) { throw toFailure(e); }
     }
+    // 승인 판단에 필요한 PG 오류 코드만 남기고, 인식할 수 없는 응답은 미확인으로 취급한다.
     private static PgFailure toFailure(RestClientException e) {
         if (e instanceof RestClientResponseException r) {
             try {

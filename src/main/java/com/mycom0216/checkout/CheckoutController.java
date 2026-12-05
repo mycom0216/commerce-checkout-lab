@@ -8,6 +8,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import static com.mycom0216.checkout.Models.*;
 
+// HTTP 요청을 주문과 결제 서비스로 전달한다. 금액 확정이나 PG 상태 판단은 여기서 하지 않는다.
 @RestController
 @RequestMapping("/api")
 public class CheckoutController {
@@ -27,6 +28,7 @@ public class CheckoutController {
     @GetMapping("/payment-config")
     public PaymentConfig paymentConfig() { return settings.publicConfig(); }
 
+    // 입력 DTO를 검증하고, 생성된 주문 위치와 한 번만 발급하는 조회용 토큰을 반환한다.
     @PostMapping("/orders")
     public ResponseEntity<CreatedOrder> createOrder(@Valid @RequestBody OrderRequest request) {
         var order = service.createOrder(request);
@@ -44,6 +46,7 @@ public class CheckoutController {
         return payments.confirm(id, token, request);
     }
 
+    // 구매자 조회 토큰과 별개로, 취소·대사는 운영자 Authorization 헤더를 사용한다.
     @PostMapping("/admin/orders/{id}/payment/cancel")
     public PaymentResult cancel(@PathVariable UUID id, @RequestHeader(value = "Authorization", required = false) String authorization,
                                 @Valid @RequestBody CancelRequest request) {

@@ -32,6 +32,7 @@ class PaymentService {
         this.gateway = gateway;
     }
 
+    // 승인 1단계: 주문을 잠그고 기대 금액을 검증한 뒤 인증 키와 재시도에 사용할 요청 ID를 먼저 저장한다.
     PaymentResult confirm(UUID id, String token, ConfirmRequest input) {
         enabled();
         Snapshot p;
@@ -57,6 +58,7 @@ class PaymentService {
             throw error(HttpStatus.CONFLICT, "PAYMENT_KEY_CONFLICT", "결제 인증을 이 주문에 연결할 수 없습니다.");
         }
         if (p.status != CONFIRMING) return p.result();
+        // 승인 2단계: DB 트랜잭션을 닫고 PG에 요청한다. 같은 결제를 재시도할 때는 같은 요청 ID를 보낸다.
         // Never keep a DB connection/lock across a network call. All retried writes use the stored key.
         if (!within(p.approvalStarted, Duration.ofMinutes(10))) return reconcile(p);
         try {
@@ -68,11 +70,13 @@ class PaymentService {
                 if (observed == FAILED || observed == PAID || observed == CANCELLED || observed == REVIEW)
                     return transition(p, CONFIRMING, observed);
             } catch (PgFailure ignored) { /* left pending unless the confirm code is terminal */ }
+            // 조회까지 실패해 결과가 불확실하면 섣불리 실패로 바꾸지 않는다. 확정 거절 코드만 예외다.
             if (FINAL_DECLINES.contains(e.getMessage())) return transition(p, CONFIRMING, FAILED);
             return current(p.id).result();
         }
     }
 
+    // 취소도 먼저 로컬에 요청 ID와 사유를 저장한다. 중복 호출이 새 전액 취소 요청으로 바뀌지 않게 한다.
     PaymentResult cancel(UUID id, String authorization, CancelRequest input) {
         admin(authorization);
         enabled();
@@ -99,6 +103,7 @@ class PaymentService {
         }
     }
 
+    // 운영자 대사는 구매자의 재시도와 달리, PG와 대조하지 못한 상태를 성공 응답으로 돌려주지 않는다.
     PaymentResult reconcile(UUID id, String authorization) {
         admin(authorization);
         enabled();
@@ -136,6 +141,7 @@ class PaymentService {
         return accept(p, verifiedStatus(p, result), expected);
     }
 
+    // PG 결과를 그대로 덮어쓰지 않는다. 현재 취소·검토 단계에서 허용되는 상태만 반영한다.
     private PaymentResult accept(Snapshot p, OrderStatus seen, OrderStatus expected) {
         if (seen == null || seen == expected || (expected == CANCELLING && seen != CANCELLED && seen != REVIEW)
                 || (expected == PAID && seen == FAILED)
@@ -144,6 +150,8 @@ class PaymentService {
         return transition(p, expected, seen);
     }
 
+    // 주문 번호·인증 키·통화·원 금액이 모두 일치해야 이 주문의 PG 응답으로 인정한다.
+    // 잔액도 검사해 전액 승인/취소와 부분 취소·불일치 검토를 구분한다.
     private static OrderStatus verifiedStatus(Snapshot p, PgPayment result) {
         if (result == null || !p.id.toString().equals(result.orderId()) || !p.key.equals(result.paymentKey())
                 || !"KRW".equals(result.currency()) || !Objects.equals(p.amount, result.totalAmount())
@@ -159,6 +167,7 @@ class PaymentService {
         };
     }
 
+    // 상태가 조회한 때와 같을 때만 갱신한다. 먼저 끝난 다른 요청의 결과를 덮어쓰지 않는다.
     private PaymentResult transition(Snapshot p, OrderStatus expected, OrderStatus next) {
         return txn.execute(tx -> {
             db.update("UPDATE orders SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = ?",

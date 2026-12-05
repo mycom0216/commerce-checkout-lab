@@ -8,6 +8,7 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
 
+// 스키마 초기화 후에만 예시 상품을 넣는다. 운영 모드에서는 이 시드가 꺼져 있어야 한다.
 @Configuration
 class CatalogSeed {
     @Bean

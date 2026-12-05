@@ -24,12 +24,14 @@
         <button id="pay" disabled>주문 금액 확인</button>
       </form>
     </section>
+    <!-- 예상 합계와 서버가 확정한 금액을 분리한다. 결제창은 검토 화면에서 다시 눌러 연다. -->
     <section id="review" hidden aria-labelledby="review-title">
       <h2 id="review-title">결제 금액 확인</h2>
       <p class="total">주문 금액 <strong id="order-total"></strong></p>
       <button id="open-pg" type="button">토스페이먼츠로 결제하기</button>
       <a href="/">상품 다시 선택</a>
     </section>
+    <!-- 결과 화면은 콜백 주소가 아니라 서버가 반환한 주문 상태를 기준으로 표시한다. -->
     <section id="result" hidden aria-labelledby="result-title">
       <h2 id="result-title">결제 결과</h2>
       <p id="reference"></p>

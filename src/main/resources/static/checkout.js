@@ -14,6 +14,7 @@ const statuses = {
   REVIEW: '운영자의 결제 확인이 필요해요. 다시 결제하지 마세요.'
 };
 
+// 주문 조회 권한은 URL이 아닌 헤더로 보낸다. 응답 본문은 성공·실패 모두 JSON 계약을 사용한다.
 async function api(path, options = {}) {
   const {token, data, ...rest} = options;
   const response = await fetch(path, {
@@ -35,6 +36,7 @@ function resultView() { $('catalog').hidden = true; $('result').hidden = false; 
 function save(id, value) { sessionStorage.setItem(lookupKey(id), JSON.stringify(value)); }
 function saved(id) { return JSON.parse(sessionStorage.getItem(lookupKey(id)) || 'null'); }
 
+// 새로 주문하지 않고 서버의 저장 상태부터 읽는다. 인증 키가 있고 아직 진행 중일 때만 기존 주문 승인을 이어간다.
 async function restore(id, payment) {
   resultView();
   $('resume').disabled = true;
@@ -61,6 +63,7 @@ async function restore(id, payment) {
 }
 
 async function start() {
+  // 콜백 쿼리를 먼저 복사한 다음 주소창을 정리한다. 성공 경로도 결제가 승인됐다는 뜻은 아니다.
   const params = new URLSearchParams(location.search);
   const route = location.pathname;
   if (['/payment-success.html','/payment-fail.html'].includes(route)) {
@@ -123,6 +126,7 @@ async function start() {
     return {product, field};
   });
   const ready = () => config.enabled && config.baseUrl === location.origin && typeof window.TossPayments === 'function';
+  // 이 값은 화면에서만 쓰는 예상 합계다. 실제 주문 금액은 상품 ID와 수량을 받은 서버가 계산한다.
   function sum() {
     const amount = entries.reduce((n, {product, field}) => n + product.price * (Number(field.value) || 0), 0);
     $('total').textContent = won(amount);
@@ -140,6 +144,7 @@ async function start() {
     try {
       const items = entries.map(({product, field}) => ({productId: product.id, quantity: Number(field.value)}))
         .filter(item => item.quantity > 0);
+      // 같은 탭에서 결제창 왕복 후 주문을 찾도록, 발급 토큰을 탭 범위의 sessionStorage에 보관한다.
       const created = await api('/api/orders', {method: 'POST', data: {items}});
       const order = created.order;
       save(order.id, {token: created.checkoutToken});
