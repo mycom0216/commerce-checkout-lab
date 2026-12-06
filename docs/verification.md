@@ -6,3 +6,4 @@
 - 모바일 크기(390×844) Chromium에서 주문 화면을 열고, 브라우저 테스트용 SDK 응답으로 주문 금액 전달과 성공 URL 복귀를 확인했다. 경로의 결제 금액을 1원으로 바꾼 경우 서버가 400으로 거부하고 브라우저가 결제 쿼리를 주소창에서 제거했다. [테스트 주문 화면](checkout-mobile.png)
 - HTTP 통합 테스트를 Java 17에서 H2와 PostgreSQL 17로 각각 실행하여 통과했다. 전용 테스트 PostgreSQL DB를 준비한 뒤 `mvn verify -Dcheckout.test.datasource=jdbc:postgresql://127.0.0.1:5432/checkout_test -Dcheckout.test.username=checkout`로 다시 실행할 수 있다. 운영 DB로 실행하지 않는다.
 - 관리자 대조 API 회귀 테스트는 결제 키가 없는 주문(409), PG 결과 없음·금액 불일치(502), 기존 상태 유지 및 정상 응답 복구를 확인한다.
+- `node --test scripts/checkout-result.test.mjs`: 테스트용 HTTP 응답으로 확정 상태(PAID/FAILED/CANCELLED) 새로고침 시 주문 조회만 호출하는지, 상품 목록으로 돌아가면 복원이 끝나는지, 확정 상태 조회 때 PG 키를 버리는지 확인한다. 외부 PG는 호출하지 않는다.
