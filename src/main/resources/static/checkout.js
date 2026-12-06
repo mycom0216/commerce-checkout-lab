@@ -3,6 +3,7 @@
 const $ = id => document.getElementById(id);
 const lookupKey = id => 'checkout:v2:' + id;
 const activeKey = 'checkout:v2:active';
+const finalStatuses = new Set(['PAID', 'FAILED', 'CANCELLED']);
 const won = value => new Intl.NumberFormat('ko-KR').format(value) + '원';
 const statuses = {
   PENDING: '아직 승인된 결제가 없어요.',
@@ -47,15 +48,11 @@ async function restore(id, payment) {
         method: 'POST', token: payment.token, data: {paymentKey: payment.paymentKey, amount: payment.amount}
       });
       show(reply.status, id);
-      // 결과가 확정되면 재승인에 쓰는 PG 키는 버리고 조회 토큰만 남긴다.
-      // 확인 중인 주문은 키를 남겨 같은 주문으로 다시 조회할 수 있게 한다.
-      if (['PAID','FAILED','CANCELLED'].includes(reply.status)) {
-        save(id, {token: payment.token});
-        sessionStorage.removeItem(activeKey);
-      }
+      if (finalStatuses.has(reply.status)) save(id, {token: payment.token, result: true});
     } else {
       show(order.status, id);
-      if (['PAID','FAILED','CANCELLED','PENDING'].includes(order.status)) sessionStorage.removeItem(activeKey);
+      // 확정된 주문의 PG 키는 버린다. 결과 화면은 상품 목록으로 나갈 때까지 GET으로만 복원한다.
+      if (finalStatuses.has(order.status)) save(id, {token: payment.token, result: true});
     }
   } catch (e) {
     $('notice').textContent = '승인을 확인하지 못했어요. 새로 결제하지 말고 같은 주문으로 다시 확인해 주세요. ' + e.message;
@@ -64,7 +61,14 @@ async function restore(id, payment) {
   } finally { $('resume').disabled = false; }
 }
 
+function openResult(id) {
+  // 다시 확인할 때도 마지막으로 저장된 상태를 읽어, 이미 버린 승인 키를 재사용하지 않는다.
+  $('resume').onclick = () => restore(id, saved(id));
+  return restore(id, saved(id));
+}
+
 async function start() {
+  $('home').addEventListener('click', () => sessionStorage.removeItem(activeKey));
   // 콜백 쿼리를 먼저 복사한 다음 주소창을 정리한다. 성공 경로도 결제가 승인됐다는 뜻은 아니다.
   const params = new URLSearchParams(location.search);
   const route = location.pathname;
@@ -90,16 +94,12 @@ async function start() {
       ...existing, paymentKey: params.get('paymentKey'), amount: Number(params.get('amount'))
     } : existing;
     save(id, payment);
-    $('resume').onclick = () => restore(id, payment);
-    await restore(id, payment);
-    return;
+    sessionStorage.setItem(activeKey, id);
+    return openResult(id);
   }
-  const pendingId = sessionStorage.getItem(activeKey);
-  const pending = pendingId && saved(pendingId);
-  if (pending?.paymentKey) {
-    $('resume').onclick = () => restore(pendingId, pending);
-    return restore(pendingId, pending);
-  }
+  const activeId = sessionStorage.getItem(activeKey);
+  const active = activeId && saved(activeId);
+  if (active?.paymentKey || active?.result) return openResult(activeId);
 
   // 상품 목록과 PG 설정은 서로 의존하지 않는다. 두 요청을 동시에 시작해 대기를 줄인다.
   const [products, config] = await Promise.all([api('/api/products'), api('/api/payment-config')]);
