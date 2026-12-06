@@ -25,6 +25,8 @@ public class CheckoutController {
     @GetMapping("/products")
     public List<Product> products() { return service.products(); }
 
+    // 이 API는 브라우저가 결제창을 초기화하는 데 필요한 공개 설정만 제공합니다.
+    // PG 승인에 쓰는 서버 시크릿은 공개 응답에 넣지 않습니다. 새 설정을 추가할 때는 브라우저 공개 가능 여부를 먼저 구분하세요.
     @GetMapping("/payment-config")
     public PaymentConfig paymentConfig() { return settings.publicConfig(); }
 
